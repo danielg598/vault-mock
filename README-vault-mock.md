@@ -73,6 +73,8 @@ Python) que carga dinámicamente el contract, lo ejecuta en un namespace
 aislado, e interpreta los `Rejected` exceptions como rechazos de
 validación — igual que Vault Core real.
 
+> **Actualización (handoff.md en credit-orchestrator, Etapa 4):** el ejemplo de abajo ya estaba desactualizado respecto al código antes de esta nota (ver el aviso de la `CLAUDE.md` de este repo sobre el drift del README) — y ahora además cambió la regla de fondo: `min_risk_score` ya no es "el score mínimo para aprobar" (era 500), es un piso de seguridad deliberadamente muy bajo (default 50) que casi nunca dispara. La decisión de riesgo real la toma `credit-ai-service`, no este contract. El código fuente en `contracts/personal_loan_ai.py` es, como siempre, la fuente de verdad — no este ejemplo.
+
 Ejemplo del contract actual (`contracts/personal_loan_ai.py`):
 
 ```python
