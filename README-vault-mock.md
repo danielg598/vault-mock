@@ -452,43 +452,45 @@ desarrollo.
 
 ---
 
-## Agregar un producto nuevo (ejemplo: tarjeta de crédito)
+## Agregar un producto nuevo (ejemplo real: `fraud_guard`)
 
-1. Crear `contracts/credit_card_premium.py`:
+Esto ya no es hipotético — `contracts/fraud_guard.py` existe en este repo y
+es la prueba en código de que el motor no es específico de crédito (ver
+`handoff.md` de `credit-orchestrator`, sección 5 y Etapa 7). Aplica el mismo
+mecanismo a **fraude transaccional**: valida cada `posting` propuesto sobre
+una cuenta ya abierta (no la elegibilidad de un solicitante) contra tres
+guardrails — anomalía de monto (>5x el promedio histórico de la cuenta),
+comercio de categoría de alto riesgo (MCC de apuestas/cajero/casa de
+empeño/giros) y velocidad (demasiadas transacciones en 24h).
 
 ```python
-product_id = "credit_card_premium"
-version = "1.0.0"
-
+# contracts/fraud_guard.py (resumen — ver el archivo completo para el detalle)
 parameters = [
-    Parameter("credit_limit",   "Cupo aprobado"),
-    Parameter("minimum_income", "Ingreso mínimo certificable"),
-    Parameter("customer_age",   "Edad del titular"),
-    Parameter("risk_score",     "Score IA"),
+    {"name": "max_multiple_of_average", "level": "TEMPLATE", "default_value": 5},
+    {"name": "posting_amount", "level": "INSTANCE"},
+    {"name": "avg_historical_amount", "level": "INSTANCE", "default_value": 0},
+    {"name": "merchant_category_code", "level": "INSTANCE", "default_value": 0},
+    # ...
 ]
 
-
-def pre_posting_code(vault, postings):
-    score  = int(vault.get_parameter("risk_score"))
-    income = float(vault.get_parameter("minimum_income"))
-
-    if score < 650:
-        raise Rejected(
-            f"Score {score} insuficiente para tarjeta Premium (mín 650)",
-            reason_code="RISK_SCORE_BELOW_PREMIUM_THRESHOLD",
-        )
-
-    if income < 5_000_000:
-        raise Rejected(
-            "Ingresos certificables inferiores a $5M COP requeridos para Premium",
-            reason_code="INCOME_BELOW_PREMIUM_THRESHOLD",
-        )
+def pre_posting_code(postings, effective_date):
+    monto    = vault.get_parameter_timeseries(name="posting_amount").latest()
+    promedio = vault.get_parameter_timeseries(name="avg_historical_amount").latest()
+    multiplo = vault.get_parameter_timeseries(name="max_multiple_of_average").latest()
+    if promedio > 0 and monto > promedio * multiplo:
+        raise Rejected(f"Monto {monto:,.0f} supera {multiplo}x el promedio...",
+                        reason_code="FRAUD_AMOUNT_ANOMALY")
+    # ... comercio de alto riesgo, velocidad
 ```
 
-2. Llamar al orquestador con `productId=credit_card_premium`.
+Se invoca exactamente igual que `personal_loan_ai`, solo cambiando
+`product_id` en el mismo endpoint `/v1/smart-contracts/validate` — **cero
+código modificado en `app/`**. Para correr los 4 escenarios de una sola vez
+(pensado para mostrarlo en vivo sin escribir `curl` a mano):
 
-3. El mock carga dinámicamente el contract y lo ejecuta. **Cero código
-   modificado en el mock**.
+```bash
+python scripts/demo_fraud_guard.py
+```
 
 ---
 
@@ -524,6 +526,36 @@ curl -X POST http://localhost:9000/v1/smart-contracts/validate \
     }
   }'
 # → {"accepted": false, "reason": "Score de riesgo 300 inferior al mínimo exigido 500"}
+
+# fraud_guard: transacción normal -> acepta
+curl -X POST http://localhost:9000/v1/smart-contracts/validate \
+  -H "X-Auth-Token: mock-dev-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "product_id": "fraud_guard",
+    "instance_param_vals": {
+      "posting_amount": "200000",
+      "avg_historical_amount": "250000",
+      "merchant_category_code": "5411",
+      "postings_ultimas_24h": "2"
+    }
+  }'
+# → {"accepted": true, ...}
+
+# fraud_guard: monto 25x el promedio histórico -> rechaza
+curl -X POST http://localhost:9000/v1/smart-contracts/validate \
+  -H "X-Auth-Token: mock-dev-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "product_id": "fraud_guard",
+    "instance_param_vals": {
+      "posting_amount": "5000000",
+      "avg_historical_amount": "200000",
+      "merchant_category_code": "5411",
+      "postings_ultimas_24h": "1"
+    }
+  }'
+# → {"accepted": false, "reason_code": "FRAUD_AMOUNT_ANOMALY", ...}
 ```
 
 ---
